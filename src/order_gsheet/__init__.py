@@ -40,7 +40,7 @@ class GSheetColumn:
 
 class Priority:
     TODAY: str = "SHIP TODAY!"
-    TOMORROW: str = "Send Tmr👀"
+    TOMORROW: str = "Send Tmr 👀"
     LATE: str = "ZLATE!!!"
     GOT_TIME: str = "Got Time B)"
     DONE: str = "Done"
