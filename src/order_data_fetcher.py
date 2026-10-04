@@ -1,6 +1,8 @@
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
 import requests 
 
 from etsy_setup import (
@@ -98,7 +100,7 @@ def fetch_transactions(receipt_id):
     return resp.json()["results"]
 
 def _from_ts(ts: int) -> datetime:
-    return datetime.fromtimestamp(ts, tz=timezone.utc)
+    return datetime.fromtimestamp(ts, tz=ZoneInfo("America/New_York"))
 
 def _from_ts_opt(ts: int | None) -> datetime:
     return _from_ts(ts) if ts is not None else datetime.today() + timedelta(days=7)
@@ -135,9 +137,9 @@ def _get_variations_two_tone_ashtray(variations: list[dict]) -> dict:
 
 def _get_variations_ashtray_lid(variations: list[dict]) -> dict:
     return dict(
-        tray_color=_get_variation_value(variations, "primary color"),
+        tray_color=_get_variation_value(variations, "color", "colour", "primary color"),
         scoop_color=_get_variation_value(variations, "logo color"),
-        lighter_type="lid",
+        lighter_type="Lid",
     ) 
 
 def _get_variations_shoreman(variations: list[dict]) -> dict:
