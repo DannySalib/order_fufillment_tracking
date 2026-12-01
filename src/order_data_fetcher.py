@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -10,8 +11,12 @@ from etsy_setup import (
     SHOP_ID,
     get_headers,
 )
+from retry import retry_async
 
 logger = logging.getLogger(__name__)
+
+# Etsy allows ~10 requests/second; stay well under it
+MAX_CONCURRENT_ETSY_REQUESTS = 5
 
 @dataclass(frozen=True)
 class OrderItem:
@@ -33,14 +38,17 @@ class ListingID:
     SHOREMAN = 4465534350
 
 
-def get_order_items() -> list[OrderItem]:
+async def get_order_items() -> list[OrderItem]:
 
     items: list[OrderItem] = []
 
-    for receipt in fetch_open_receipts():
+    receipts = await fetch_open_receipts()
+    transactions_per_receipt = await _fetch_all_transactions(receipts)
+
+    for receipt, transactions in zip(receipts, transactions_per_receipt):
         receipt_id = receipt["receipt_id"]
 
-        for tx in fetch_transactions(receipt_id):
+        for tx in transactions:
             listing_id = tx.get("listing_id")
             variations = tx.get("variations", [])
             variation_data = _get_variation_data(listing_id, variations)
@@ -66,13 +74,13 @@ def get_order_items() -> list[OrderItem]:
 
     return items
 
-def fetch_open_receipts(page_size=100):
+async def fetch_open_receipts(page_size=100):
     """All paid-but-not-yet-shipped receipts, paginated."""
     results, offset = [], 0
     while True:
-        resp = requests.get(
-            f"{ETSY_API_BASE}/shops/{SHOP_ID}/receipts",
-            headers=get_headers(),
+        data = await retry_async(
+            _etsy_get,
+            f"/shops/{SHOP_ID}/receipts",
             params={
                 "was_paid": "true",
                 "was_shipped": "false",
@@ -80,24 +88,37 @@ def fetch_open_receipts(page_size=100):
                 "limit": page_size,
                 "offset": offset,
             },
-            timeout=30,
         )
-        resp.raise_for_status()
-        data = resp.json()
         results.extend(data["results"])
         offset += page_size
         if offset >= data["count"]:
             break
     return results
 
-def fetch_transactions(receipt_id):
+async def fetch_transactions(receipt_id):
+    data = await retry_async(_etsy_get, f"/shops/{SHOP_ID}/receipts/{receipt_id}/transactions")
+    return data["results"]
+
+async def _fetch_all_transactions(receipts: list[dict]) -> list[list[dict]]:
+    """Transactions for each receipt (same order as `receipts`), fetched a few at a time."""
+    limiter = asyncio.Semaphore(MAX_CONCURRENT_ETSY_REQUESTS)
+
+    async def fetch_limited(receipt_id):
+        async with limiter:
+            return await fetch_transactions(receipt_id)
+
+    return await asyncio.gather(*(fetch_limited(r["receipt_id"]) for r in receipts))
+
+def _etsy_get(path: str, params: dict | None = None) -> dict:
+    """One blocking GET against the Etsy API. Raises on HTTP errors so retry_async can decide."""
     resp = requests.get(
-        f"{ETSY_API_BASE}/shops/{SHOP_ID}/receipts/{receipt_id}/transactions",
-        headers=get_headers(),
+        f"{ETSY_API_BASE}{path}",
+        headers=get_headers(),  # inside the retry, so a retry also picks up a refreshed token
+        params=params,
         timeout=30,
     )
     resp.raise_for_status()
-    return resp.json()["results"]
+    return resp.json()
 
 def _from_ts(ts: int) -> datetime:
     return datetime.fromtimestamp(ts, tz=ZoneInfo("America/New_York"))
@@ -161,4 +182,4 @@ if __name__ == "__main__":
     from etsy_setup import setup
     setup()
 
-    print(get_order_items())
+    print(asyncio.run(get_order_items()))

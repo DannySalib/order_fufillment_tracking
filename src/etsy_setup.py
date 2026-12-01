@@ -37,6 +37,9 @@ ETSY_OAUTH_TOKEN_URL = "https://api.etsy.com/v3/public/oauth/token"
 
 TOKEN_STORE_PATH = DATA_ROOT / 'etsy_access_token.json'
 
+# Requests now run in parallel threads; this stops two of them refreshing the token at once.
+_token_lock = threading.Lock()
+
 ######################################################################################
 ### HELPERS ##########################################################################
 ### Access tokens expire after ~3600s. Re-run this cell (instead of the whole ########
@@ -64,11 +67,12 @@ def refresh_access_token():
     return new_tokens["access_token"]
 
 def get_headers():
-    tok = load_tokens()
-    if time.time() - tok["obtained_at"] > tok.get("expires_in", 3600) - 60:
-        access_token = refresh_access_token()
-    else:
-        access_token = tok["access_token"]
+    with _token_lock:
+        tok = load_tokens()
+        if time.time() - tok["obtained_at"] > tok.get("expires_in", 3600) - 60:
+            access_token = refresh_access_token()
+        else:
+            access_token = tok["access_token"]
     return {
         "x-api-key": f'{KEY_STRING}:{SHARED_SECRET}',       # keystring only - never append the shared secret
         "Authorization": f"Bearer {access_token}",
