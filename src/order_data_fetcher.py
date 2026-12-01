@@ -16,7 +16,7 @@ from retry import retry_async
 logger = logging.getLogger(__name__)
 
 # Etsy allows ~10 requests/second; stay well under it
-MAX_CONCURRENT_ETSY_REQUESTS = 5
+MAX_CONCURRENT_ETSY_REQUESTS = 2
 
 @dataclass(frozen=True)
 class OrderItem:
