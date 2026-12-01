@@ -1,5 +1,6 @@
 
 from dotenv import load_dotenv
+import asyncio
 import logging
 import os 
 import sys
@@ -8,8 +9,8 @@ load_dotenv()
 from dataclasses import asdict
 
 from etsy_setup import setup
-from order_gsheet.order_adder import add_order
-from order_gsheet.order_updater import update_priorities
+from order_gsheet.order_adder import add_order, load_known_transaction_ids
+from order_gsheet.order_updater import update_priorities, update_label_columns
 from order_data_fetcher import get_order_items
 
 from datetime import datetime
@@ -37,25 +38,35 @@ def notify_email(body: str) -> None:
         s.login(os.environ["SMTP_USER"], os.environ["SMTP_APP_PASSWORD"])
         s.send_message(msg)
 
-def main():
+async def main():
     setup()
 
     with open(LOG_FILE, 'a', encoding='UTF-8') as f:
-        for itm in get_order_items():
+        try:
+            items = await get_order_items()
+            known_tx_ids = await load_known_transaction_ids()
+        except Exception as e:
+            f.write(f"Could not load orders: {e}\n")
+            notify_email(str(e))
+            items, known_tx_ids = [], set()
+
+        # One at a time on purpose: every order is inserted at the top of the sheet
+        for itm in items:
             try:
-                if add_order(**asdict(itm)):
+                if await add_order(known_tx_ids, **asdict(itm)):
                     f.write(f"Added transaction {itm.transaction_id} @ {datetime.now()}\n")
             except Exception as e:
                 f.write(f"Could not add order: {e}\n")
                 notify_email(str(e))
 
-        try:
-            update_priorities()
-        except Exception as e:
-            f.write(f"Could not update priorities: {e}\n")
-            notify_email(str(e))
+        for update in (update_priorities, update_label_columns):
+            try:
+                await update()
+            except Exception as e:
+                f.write(f"Could not run {update.__name__}: {e}\n")
+                notify_email(str(e))
         
 
 
 if __name__ == '__main__':
-    main()
+    asyncio.run(main())

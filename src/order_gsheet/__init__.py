@@ -2,11 +2,14 @@ import os
 
 import json
 import base64
+from functools import cache
 from datetime import date, timedelta
 from dataclasses import dataclass
 
 import gspread
 from gspread.utils import ValueRenderOption, rowcol_to_a1
+
+from retry import retry_sync
 
 
 TAB = "Order Management"
@@ -18,7 +21,8 @@ _creds_json = base64.b64decode(os.environ["GOOGLE_APPLICATION_CREDENTIALS_B64"])
 _creds_dict = json.loads(_creds_json)
 _gc = gspread.service_account_from_dict(_creds_dict)
 
-WORKSHEET = _gc.open_by_key(os.environ["ORDER_FUFILLMENT_TRACKING_GSHEET_ID"]).worksheet(TAB)
+_spreadsheet = retry_sync(_gc.open_by_key, os.environ["ORDER_FUFILLMENT_TRACKING_GSHEET_ID"])
+WORKSHEET = retry_sync(_spreadsheet.worksheet, TAB)
 
 class GSheetColumn:
     PRIORITY: str = 'Priority'
@@ -60,6 +64,27 @@ class Priority:
             return Priority.GOT_TIME
 
 
+class Status:
+    # Order the statuses happen in, first to last. Must match the Status dropdown in the sheet.
+    IN_ORDER: list[str] = [
+        "Received",
+        "Printed",
+        "Assembled",
+        "Labeled",
+        "Pre-Transit",
+        "Dropped at USPS",
+    ]
+    LABELED: str = "Labeled"
+    DROPPED_AT_USPS: str = "Dropped at USPS"
+
+    @staticmethod
+    def is_past_labeled(status: str) -> bool:
+        """True for any status after "Labeled". Blank or unrecognised statuses are False."""
+        if status not in Status.IN_ORDER:
+            return False
+        return Status.IN_ORDER.index(status) > Status.IN_ORDER.index(Status.LABELED)
+
+
 @dataclass(frozen=True)
 class GSheetEntry:
     receipt_id: int 
@@ -94,10 +119,15 @@ class GSheetEntry:
             self.quantity, self.receipt_id, self.transaction_id,
         ]
 
-def gs_load(col_name: str) -> list:
-    headers = WORKSHEET.row_values(HEADER_ROW)
 
-    tx_id_col = headers.index(col_name) + 1
+@cache
+def gs_headers() -> list[str]:
+    """The header row never changes during a run, so only read it from the sheet once."""
+    return WORKSHEET.row_values(HEADER_ROW)
+
+
+def gs_load(col_name: str) -> list:
+    tx_id_col = gs_headers().index(col_name) + 1
     return WORKSHEET.col_values(
         tx_id_col,
         value_render_option=ValueRenderOption.unformatted,

@@ -27,10 +27,24 @@ from order_gsheet import (
 
 from gspread.utils import ValueInputOption  # or: from gspread.enums import ValueInputOption
 
+from retry import retry_async
+
 logger = logging.getLogger(__name__)
 
 
-def add_order(
+async def load_known_transaction_ids() -> set[int]:
+    """Transaction IDs already in the sheet.
+
+    Read once per run and shared with add_order, instead of re-reading the
+    whole column for every order (that is what hit the Sheets read quota).
+    """
+    tx_ids = {_to_id(id) for id in await retry_async(gs_load, GSheetColumn.TRANSACTION_ID)}
+    tx_ids.discard(None)
+    return tx_ids
+
+
+async def add_order(
+    known_tx_ids: set[int],
     **kwargs,
 ) -> bool:
 
@@ -46,11 +60,8 @@ def add_order(
 
     entry_values = entry.to_values()
 
-    tx_ids = {_to_id(id) for id in gs_load(GSheetColumn.TRANSACTION_ID)}
-    tx_ids.discard(None)
-
     # col_num_transaction_id is always last column 
-    if tx_id in tx_ids:
+    if tx_id in known_tx_ids:
         logger.info(
             "Skipping duplicate transaction %s (receipt %s)",
             tx_id, entry.receipt_id,
@@ -71,7 +82,7 @@ def add_order(
     template = rng(TEMPLATE_ROW, TEMPLATE_ROW + 1)
     new_row = rng(1, 2)
 
-    WORKSHEET.spreadsheet.batch_update({"requests": [
+    await retry_async(WORKSHEET.spreadsheet.batch_update, {"requests": [
         {"insertRange": {"range": new_row, "shiftDimension": "ROWS"}},
         {"copyPaste": {"source": template, "destination": new_row,
                        "pasteType": "PASTE_FORMAT"}},
@@ -81,12 +92,14 @@ def add_order(
 
     range_end = chr((len(entry_values) - 1) % 26 + 65)
 
-    WORKSHEET.update(
+    await retry_async(
+        WORKSHEET.update,
         range_name=f"A2:{range_end}2",
         values=[entry.to_values()],
         value_input_option=ValueInputOption.user_entered  # so dates parse as real dates
     )
 
+    known_tx_ids.add(tx_id)
     return True
 
 
