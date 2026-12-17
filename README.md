@@ -138,9 +138,7 @@ order_fufillment_tracking/
 #### 7. Run the application
 
 ```powershell
-python3 ./src/main.py
-
 # if you did not activate environment
-./.venv/bin/python3 ./src/main.py
+./.venv/Scripts/python ./src/main.py
 ```
 
